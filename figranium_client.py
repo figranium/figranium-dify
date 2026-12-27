@@ -29,9 +29,18 @@ class _NoRedirectHandler(HTTPRedirectHandler):
 
 def normalize_base_url(value: Any) -> str:
     base_url = str(value or DEFAULT_BASE_URL).strip().rstrip("/")
-    parsed = urlsplit(base_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    try:
+        parsed = urlsplit(base_url)
+        # Validate malformed IPv6 and invalid ports now, rather than leaking urllib exceptions.
+        _ = parsed.port
+    except ValueError as error:
+        raise FigraniumError("Figranium base URL must be an absolute http(s) URL.") from error
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise FigraniumError("Figranium base URL must be an absolute http(s) URL.")
+    if parsed.username is not None or parsed.password is not None:
+        raise FigraniumError("Figranium base URL must not contain embedded credentials.")
+    if any(character.isspace() or ord(character) < 32 for character in base_url):
+        raise FigraniumError("Figranium base URL must not contain whitespace or control characters.")
     if parsed.query or parsed.fragment:
         raise FigraniumError("Figranium base URL must not contain a query string or fragment.")
     return base_url
@@ -93,8 +102,8 @@ class FigraniumClient:
 
     def execute_task(self, task_id: Any, variables: Mapping[str, str]) -> dict[str, Any]:
         normalized_task_id = str(task_id or "").strip()
-        if not normalized_task_id:
-            raise FigraniumError("Task ID is required.")
+        if not normalized_task_id or normalized_task_id in {".", ".."}:
+            raise FigraniumError("A valid Task ID is required.")
         path = f"/api/tasks/{quote(normalized_task_id, safe='')}/api"
         return self._request("POST", path, {"variables": dict(variables)})
 
@@ -115,6 +124,8 @@ class FigraniumClient:
         try:
             with build_opener(_NoRedirectHandler()).open(request, timeout=self.timeout_seconds) as response:
                 body = response.read().decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise FigraniumError("Figranium returned an invalid UTF-8 JSON response.") from error
         except HTTPError as error:
             raise self._http_error(error.code) from error
         except TimeoutError as error:
@@ -143,6 +154,10 @@ class FigraniumClient:
         if status_code == 401:
             return FigraniumError(
                 "Figranium rejected the API key. Check the configured credentials."
+            )
+        if status_code == 403:
+            return FigraniumError(
+                "The Figranium API key lacks the required permission or Task access."
             )
         if status_code == 404:
             return FigraniumError("The requested Figranium task was not found.")

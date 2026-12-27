@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
-from figranium_client import FigraniumClient, FigraniumError
+from figranium_client import FigraniumClient, FigraniumError, normalize_base_url
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -91,6 +91,42 @@ class AuthenticatedRedirectTests(unittest.TestCase):
         with _server(_Success) as origin:
             client = FigraniumClient(origin, "private-api-key", 5)
             self.assertEqual(client.list_tasks(), {"tasks": []})
+
+
+class _NonUtf8(_Handler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"\xff")
+
+
+class _Forbidden(_Handler):
+    def do_GET(self):
+        self.send_response(403)
+        self.end_headers()
+
+
+class InputAndResponseTests(unittest.TestCase):
+    def test_rejects_bad_base_urls(self):
+        for url in ("http://[::1", "http://example.com:99999",
+                    "https://user:pass@example.com", "http://bad host",
+                    "https://example.com?x=1", "ftp://example.com"):
+            with self.subTest(url=url), self.assertRaises(FigraniumError):
+                normalize_base_url(url)
+        self.assertEqual(normalize_base_url(" http://localhost:11345/proxy/ "),
+                         "http://localhost:11345/proxy")
+
+    def test_rejects_dot_segment_task_ids(self):
+        client = FigraniumClient("http://127.0.0.1:1", "test", 1)
+        for task_id in ("", " ", ".", ".."):
+            with self.subTest(task_id=task_id), self.assertRaisesRegex(FigraniumError, "valid Task ID"):
+                client.execute_task(task_id, {})
+
+    def test_invalid_utf8_and_forbidden_are_safe_tool_errors(self):
+        for handler, message in ((_NonUtf8, "invalid UTF-8"), (_Forbidden, "lacks the required permission")):
+            with self.subTest(handler=handler), _server(handler) as origin:
+                with self.assertRaisesRegex(FigraniumError, message):
+                    FigraniumClient(origin, "test", 1).list_tasks()
 
 
 if __name__ == "__main__":
