@@ -1,6 +1,6 @@
 [project]
 name = "figranium-dify"
-version = "0.0.1"
+version = "0.0.4"
 description = "Official Figranium Tool Plugin for Dify"
 readme = "README.md"
 requires-python = ">=3.12"
